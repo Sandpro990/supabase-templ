@@ -5,12 +5,13 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-const BUCKET = 'announcement-files';
-const TABLE = 'Announcements'
+const TABLE = 'resources';
+const BUCKET = 'files';
+const ROUTE = '/api/resources';
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
 const app = express();
-const PORT = process.env.PORT;
+const PORT = process.env.PORT || 3000;
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const PUBLISHABLE_KEY = process.env.SUPABASE_PUBLISHABLE_KEY;
@@ -31,16 +32,16 @@ function clientFor(req) {
 
 app.use(json());
 
-app.get('/api/announcements', async (req, res) => {
+app.get(ROUTE, async (req, res) => {
   const { data, error } = await clientFor(req).from(TABLE).select('*');
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
 });
 
-app.post('/api/announcements/create', upload.single('file'), async (req, res) => {
-  const { header, announcement, author } = req.body || {};
-  if (!header || !announcement || !author) {
-    return res.status(400).json({ error: 'Missing information from the published announcement!' });
+app.post(`${ROUTE}/create`, upload.single('file'), async (req, res) => {
+  const { name, additional, category, visibility, status, publisher } = req.body || {};
+  if (!name || !category || !publisher) {
+    return res.status(400).json({ error: 'Missing information from the published resource!' });
   }
 
   const supabase = clientFor(req);
@@ -59,7 +60,13 @@ app.post('/api/announcements/create', upload.single('file'), async (req, res) =>
 
   const { data, error } = await supabase
     .from(TABLE)
-    .insert({ header, announcement, author, modified: false, file_path })
+    .insert({
+      name, additional, category, visibility, status, publisher,
+      modified: false,
+      file_path,
+      file_name: req.file?.originalname ?? req.body.file_name ?? null,
+      file_type: req.file?.mimetype ?? req.body.file_type ?? null,
+    })
     .select();
 
   if (error) {
@@ -69,9 +76,9 @@ app.post('/api/announcements/create', upload.single('file'), async (req, res) =>
   res.status(201).json(data[0]);
 });
 
-app.post('/api/announcements/delete', async (req, res) => {
+app.post(`${ROUTE}/delete`, async (req, res) => {
   const { id } = req.body || {};
-if (!id) return res.status(400).json({ error: 'Missing id' });
+  if (!id) return res.status(400).json({ error: 'Missing id' });
   const supabase = clientFor(req);
 
   const { data, error } = await supabase
@@ -81,7 +88,7 @@ if (!id) return res.status(400).json({ error: 'Missing id' });
     .select();
 
   if (error) return res.status(500).json({ error: error.message });
-  if (!data.length) return res.status(403).json({ error: 'Not allowed, or announcement not found' });
+  if (!data.length) return res.status(403).json({ error: 'Not allowed, or resource not found' });
 
   const filePath = data[0].file_path;
   if (filePath) await removeFile(supabase, filePath);
@@ -89,8 +96,8 @@ if (!id) return res.status(400).json({ error: 'Missing id' });
   res.json({ data });
 });
 
-app.post('/api/announcements/modify', upload.single('file'), async (req, res) => {
-  const { id, header, announcement, author, remove_file } = req.body || {};
+app.post(`${ROUTE}/modify`, upload.single('file'), async (req, res) => {
+  const { id, name, additional, category, visibility, status, publisher, remove_file } = req.body || {};
   if (!id) return res.status(400).json({ error: 'Missing id' });
 
   const supabase = clientFor(req);
@@ -100,9 +107,9 @@ app.post('/api/announcements/modify', upload.single('file'), async (req, res) =>
     .select('file_path')
     .eq('id', id)
     .single();
-  if (oldErr || !old) return res.status(404).json({ error: 'Announcement not found' });
+  if (oldErr || !old) return res.status(404).json({ error: 'Resource not found' });
 
-  let file_path = old.file_path;
+  const fields = { name, additional, category, visibility, status, publisher, modified: true };
   let newPath = null;
 
   if (req.file) {
@@ -115,24 +122,28 @@ app.post('/api/announcements/modify', upload.single('file'), async (req, res) =>
       const forbidden = String(upErr.statusCode) === '403';
       return res.status(forbidden ? 403 : 500).json({ error: upErr.message });
     }
-    file_path = newPath;
+    fields.file_path = newPath;
+    fields.file_name = req.file.originalname;
+    fields.file_type = req.file.mimetype;
   } else if (remove_file === 'true') {
-    file_path = null;
+    fields.file_path = null;
+    fields.file_name = null;
+    fields.file_type = null;
   }
 
   const { data, error } = await supabase
     .from(TABLE)
-    .update({ header, announcement, author, modified: true, file_path })
+    .update(fields)
     .eq('id', id)
     .select();
 
   if (error || !data.length) {
     if (newPath) await removeFile(supabase, newPath);
     if (error) return res.status(500).json({ error: error.message });
-    return res.status(403).json({ error: 'Not allowed, or announcement not found' });
+    return res.status(403).json({ error: 'Not allowed, or resource not found' });
   }
 
-  if (old.file_path && old.file_path !== file_path) {
+  if (old.file_path && old.file_path !== data[0].file_path) {
     await removeFile(supabase, old.file_path);
   }
 
